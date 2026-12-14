@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Casa de Cambio - Cierre diario</title>
+<style>
+:root{--bg:#080c14;--card:#111827;--card2:#172033;--line:#243049;--tx:#e8edf7;--mut:#8a97b1;--blue:#4F6EF7;--vio:#7C5CF5;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:15px}
+header{padding:14px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+header h1{font-size:18px;margin:0;flex:1}
+main{max-width:1000px;margin:0 auto;padding:14px 16px 60px}
+button{font:inherit;cursor:pointer;border:0;border-radius:10px;padding:10px 14px;color:#fff;background:linear-gradient(135deg,var(--blue),var(--vio))}
+button.sec{background:var(--card2);border:1px solid var(--line);color:var(--tx)}
+button.sm{padding:5px 9px;font-size:13px}
+button.compra{background:var(--ok);color:#04210f;font-weight:700}
+button.venta{background:var(--bad);font-weight:700}
+input,select{background:var(--card2);border:1px solid var(--line);color:var(--tx);border-radius:10px;padding:10px;font:inherit;width:100%}
+label{font-size:12px;color:var(--mut);display:block;margin-bottom:3px}
+.tabs{display:flex;gap:6px;margin-bottom:14px}
+.tabs button{flex:1;background:var(--card2);border:1px solid var(--line)}
+.tabs button.on{background:linear-gradient(135deg,var(--blue),var(--vio));border-color:transparent}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+.panel h2{margin:0 0 10px;font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.big{text-align:center}
+.big b{display:block;font-size:28px}.big span{color:var(--mut);font-size:13px}
+.pos{color:var(--ok)}.neg{color:var(--bad)}
+.par{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--card2)}
+.par h3{margin:0 0 8px;display:flex;justify-content:space-between;gap:8px}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;font-size:13px}
+.kv div span{display:block;color:var(--mut);font-size:12px}
+.kv div b{font-size:15px}
+.alert{margin-top:10px;padding:9px 11px;border-radius:10px;font-size:14px;background:#2a1f05;border:1px solid var(--warn)}
+.alert.okk{background:#0f1f1a;border-color:var(--ok)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:500;font-size:12px}
+.tag{padding:2px 8px;border-radius:99px;font-size:12px;font-weight:700}
+.tag.c{background:var(--ok);color:#04210f}.tag.v{background:var(--bad);color:#fff}
+.empty{text-align:center;color:var(--mut);padding:24px 0}
+.scroll{overflow-x:auto}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#222;padding:10px 16px;border-radius:10px;display:none;z-index:20}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:flex-start;justify-content:center;overflow:auto;padding:16px;z-index:10}
+.modal.on{display:flex}
+.box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;width:100%;max-width:480px;margin:auto}
+.f2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.preview{margin:8px 0;padding:10px;border-radius:10px;background:var(--card2);text-align:center;font-weight:700}
+</style>
+</head>
+<body>
+<header>
+  <h1>💱 Casa de Cambio</h1>
+  <input type="date" id="fecha" style="width:auto" onchange="cambiarFecha()">
+  <button class="compra" onclick="abrir('compra')">+ Compra</button>
+  <button class="venta" onclick="abrir('venta')">+ Venta</button>
+</header>
+<main>
+  <div class="tabs">
+    <button id="t1" class="on" onclick="tab(1)">Cierre del día</button>
+    <button id="t2" onclick="tab(2)">Operaciones</button>
+    <button id="t3" onclick="tab(3)">Historial</button>
+  </div>
+
+  <div id="v1">
+    <div class="panel"><div class="grid" id="resTop"></div></div>
+    <div id="pares"></div>
+    <div class="panel" style="font-size:13px;color:var(--mut)">
+      Ganancia = unidades que compraron y vendieron en el día (el menor de los dos lados) × (cotización promedio de venta − cotización promedio de compra). Lo que sobra de un lado queda como "falta comprar" o "falta vender".
+    </div>
+  </div>
+
+  <div id="v2" style="display:none"><div class="panel"><h2>Operaciones del día</h2><div class="scroll" id="ops"></div></div></div>
+  <div id="v3" style="display:none"><div class="panel"><h2>Ganancia por día (últimos 60 días)</h2><div class="scroll" id="hist"></div></div></div>
+</main>
+
+<div class="modal" id="m"><div class="box">
+  <h2 id="mt" style="margin:0 0 12px">Nueva operación</h2>
+  <div class="f2">
+    <div><label>Operación</label><select id="tipo" onchange="prev()"><option value="compra">Compra (ustedes compran)</option><option value="venta">Venta (ustedes venden)</option></select></div>
+    <div><label>Par</label><select id="par" onchange="prev()">
+      <option value="USD|ARS">USD / pesos</option><option value="EUR|ARS">EUR / pesos</option>
+      <option value="USDT|ARS">USDT / pesos</option><option value="USDT|USD">USDT / USD</option></select></div>
+    <div><label id="lMonto">Monto</label><input id="monto" type="number" inputmode="decimal" step="any" oninput="prev()"></div>
+    <div><label>Cotización</label><input id="cot" type="number" inputmode="decimal" step="any" oninput="prev()"></div>
+    <div><label>Cliente (opcional)</label><input id="cliente"></div>
+    <div><label>Nota (opcional)</label><input id="nota"></div>
+  </div>
+  <div class="preview" id="pv">—</div>
+  <div style="display:flex;gap:8px;justify-content:flex-end">
+    <button class="sec" onclick="cerrar()">Cancelar</button>
+    <button onclick="guardar()">Guardar</button>
+  </div>
+</div></div>
+<div id="toast"></div>
+
+<script>
+var SB_URL = 'https://vzykoqhetzruthsxqnea.supabase.co';
+var SB_KEY = 'sb_publishable_8UY_9R0y1s7eEvV_TMFATQ_oMdsFj0P';
+var ops = [], hist = [];
+
+function hoy(){ var d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+function num(n,d){ return Number(n||0).toLocaleString('es-AR',{minimumFractionDigits:d==null?2:d,maximumFractionDigits:d==null?2:d}); }
+function sym(c){ return c==='ARS'?'$':(c==='USD'?'US$':c+' '); }
+function toast(m){ var t=document.getElementById('toast'); t.textContent=m; t.style.display='block'; setTimeout(function(){t.style.display='none';},3500); }
+
+async function sb(path, opts){
+  opts = opts || {};
+  var h = {'apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY,'Content-Type':'application/json','Prefer':'return=representation'};
+  opts.headers = Object.assign(h, opts.headers||{});
+  try{
+    var r = await fetch(SB_URL+'/rest/v1/'+path, opts);
+    if(!r.ok){ toast('Error de base de datos ('+r.status+'). ¿Ejecutaste el SQL?'); return null; }
+    var t = await r.text(); return t ? JSON.parse(t) : [];
+  }catch(e){ toast('Sin conexión'); return null; }
+}
+
+// ---- cálculo (por par y por día) ----
+function calcular(lista){
+  var map = {};
+  lista.forEach(function(o){
+    var k = o.moneda+'|'+o.contra;
+    var p = map[k] = map[k] || {moneda:o.moneda,contra:o.contra,cU:0,cT:0,vU:0,vT:0,lastC:0,lastV:0,n:0};
+    var u = Number(o.monto), c = Number(o.cotizacion);
+    if(o.tipo==='compra'){ p.cU+=u; p.cT+=u*c; p.lastC=c; } else { p.vU+=u; p.vT+=u*c; p.lastV=c; }
+    p.n++;
+  });
+  return Object.keys(map).map(function(k){
+    var p = map[k];
+    p.pc = p.cU ? p.cT/p.cU : 0;
+    p.pv = p.vU ? p.vT/p.vU : 0;
+    p.cerrado = Math.min(p.cU, p.vU);
+    p.ganancia = p.cerrado ? p.cerrado*(p.pv-p.pc) : 0;
+    p.dif = p.cU - p.vU;                 // >0 sobra para vender, <0 falta comprar
+    // proyección: lo pendiente al último precio del lado opuesto
+    p.proy = 0;
+    if(p.dif>0 && p.lastV) p.proy = p.dif*(p.lastV-p.pc);
+    if(p.dif<0 && p.lastC) p.proy = (-p.dif)*(p.pv-p.lastC);
+    return p;
+  }).sort(function(a,b){return (a.moneda+a.contra)<(b.moneda+b.contra)?-1:1;});
+}
+function gananciaARS(pares){ return pares.filter(function(p){return p.contra==='ARS';}).reduce(function(s,p){return s+p.ganancia;},0); }
+function gananciaUSD(pares){ return pares.filter(function(p){return p.contra==='USD';}).reduce(function(s,p){return s+p.ganancia;},0); }
+
+// ---- carga ----
+async function cargarDia(){
+  var f = document.getElementById('fecha').value;
+  var r = await sb('cdv_operaciones?fecha=eq.'+f+'&select=*&order=creado.asc&limit=1000');
+  if(r) ops = r;
+  render();
+}
+async function cargarHist(){
+  var desde = new Date(); desde.setDate(desde.getDate()-60);
+  var d = desde.getFullYear()+'-'+String(desde.getMonth()+1).padStart(2,'0')+'-'+String(desde.getDate()).padStart(2,'0');
+  var all = [], from = 0;
+  while(true){
+    var r = await sb('cdv_operaciones?fecha=gte.'+d+'&select=fecha,moneda,contra,tipo,monto,cotizacion&order=fecha.desc',
+      {headers:{'Range':from+'-'+(from+999)}});
+    if(!r) break; all = all.concat(r);
+    if(r.length<1000) break; from += 1000;
+  }
+  hist = all; renderHist();
+}
+function cambiarFecha(){ cargarDia(); }
+
+// ---- render ----
+function render(){
+  var pares = calcular(ops);
+  var gA = gananciaARS(pares), gU = gananciaUSD(pares);
+  var top = '<div class="big"><b class="'+(gA>=0?'pos':'neg')+'">'+(gA<0?'-':'')+'$'+num(Math.abs(gA),0)+'</b><span>Ganancia del día (pesos)</span></div>';
+  if(pares.some(function(p){return p.contra==='USD';})) top += '<div class="big"><b class="'+(gU>=0?'pos':'neg')+'">US$ '+num(gU)+'</b><span>Ganancia USDT/USD</span></div>';
+  top += '<div class="big"><b>'+ops.length+'</b><span>Operaciones</span></div>';
+  document.getElementById('resTop').innerHTML = top;
+
+  var el = document.getElementById('pares');
+  if(!pares.length){ el.innerHTML = '<div class="empty">No hay operaciones cargadas para este día</div>'; }
+  else el.innerHTML = pares.map(function(p){
+    var s = sym(p.contra);
+    var estado;
+    if(Math.abs(p.dif)<0.005) estado = '<div class="alert okk">✅ Posición cerrada: compraste y vendiste lo mismo.</div>';
+    else if(p.dif>0) estado = '<div class="alert">⚠️ Compraste de más: te quedan <b>'+num(p.dif)+' '+p.moneda+'</b> por <b>vender</b>.'+
+      (p.proy?' Si los vendés a la última venta ('+s+num(p.lastV)+') ganarías ~<b>'+s+num(p.proy,0)+'</b> más.':(p.lastV?'':' (todavía no hay ventas para estimar)'))+'</div>';
+    else estado = '<div class="alert">⚠️ Vendiste de más: te faltan <b>'+num(-p.dif)+' '+p.moneda+'</b> por <b>comprar</b>.'+
+      (p.proy?' Si los comprás a la última compra ('+s+num(p.lastC)+') ganarías ~<b>'+s+num(p.proy,0)+'</b> más.':(p.lastC?'':' (todavía no hay compras para estimar)'))+'</div>';
+    return '<div class="par"><h3><span>'+p.moneda+' / '+(p.contra==='ARS'?'pesos':p.contra)+'</span>'+
+      '<span class="'+(p.ganancia>=0?'pos':'neg')+'">'+(p.ganancia<0?'-':'')+s+num(Math.abs(p.ganancia),0)+'</span></h3>'+
+      '<div class="kv">'+
+      '<div><span>Compraste</span><b>'+num(p.cU)+'</b></div>'+
+      '<div><span>Cotiz. prom. compra</span><b>'+(p.cU?s+num(p.pc):'—')+'</b></div>'+
+      '<div><span>Vendiste</span><b>'+num(p.vU)+'</b></div>'+
+      '<div><span>Cotiz. prom. venta</span><b>'+(p.vU?s+num(p.pv):'—')+'</b></div>'+
+      '<div><span>Cerrado (ganancia sobre)</span><b>'+num(p.cerrado)+'</b></div>'+
+      '<div><span>Spread prom.</span><b>'+((p.cU&&p.vU)?s+num(p.pv-p.pc):'—')+'</b></div>'+
+      '</div>'+estado+'</div>';
+  }).join('');
+
+  var o = document.getElementById('ops');
+  o.innerHTML = ops.length ? '<table><tr><th>Hora</th><th>Tipo</th><th>Par</th><th>Monto</th><th>Cotiz.</th><th>Total</th><th></th></tr>'+
+    ops.map(function(x){
+      var h = new Date(x.creado).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'});
+      return '<tr><td>'+h+(x.cliente?'<br><small style="color:var(--mut)">'+esc(x.cliente)+'</small>':'')+'</td>'+
+        '<td><span class="tag '+(x.tipo==='compra'?'c':'v')+'">'+(x.tipo==='compra'?'COMPRA':'VENTA')+'</span></td>'+
+        '<td>'+x.moneda+'/'+x.contra+'</td><td>'+num(x.monto)+'</td><td>'+num(x.cotizacion)+'</td>'+
+        '<td>'+sym(x.contra)+num(x.monto*x.cotizacion,0)+'</td>'+
+        '<td><button class="sec sm" onclick="borrar(\''+x.id+'\')">🗑</button></td></tr>';
+    }).join('')+'</table>' : '<div class="empty">Sin operaciones</div>';
+}
+
+function renderHist(){
+  var dias = {};
+  hist.forEach(function(o){ (dias[o.fecha]=dias[o.fecha]||[]).push(o); });
+  var keys = Object.keys(dias).sort().reverse();
+  if(!keys.length){ document.getElementById('hist').innerHTML='<div class="empty">Sin datos</div>'; return; }
+  var totA=0, totU=0;
+  var rows = keys.map(function(k){
+    var p = calcular(dias[k]), a = gananciaARS(p), u = gananciaUSD(p); totA+=a; totU+=u;
+    var pend = p.filter(function(x){return Math.abs(x.dif)>=0.005;}).map(function(x){
+      return (x.dif>0?'vender ':'comprar ')+num(Math.abs(x.dif))+' '+x.moneda; }).join(', ');
+    return '<tr><td>'+k.split('-').reverse().join('/')+'</td><td>'+dias[k].length+'</td>'+
+      '<td class="'+(a>=0?'pos':'neg')+'">'+(a<0?'-':'')+'$'+num(Math.abs(a),0)+'</td>'+
+      '<td>'+(u?'US$ '+num(u):'—')+'</td><td style="text-align:left;font-size:12px;color:var(--mut)">'+(pend||'cerrado')+'</td></tr>';
+  }).join('');
+  document.getElementById('hist').innerHTML = '<table><tr><th>Día</th><th>Ops</th><th>Ganancia $</th><th>USDT/USD</th><th style="text-align:left">Pendiente</th></tr>'+rows+
+    '<tr><td><b>Total</b></td><td></td><td class="'+(totA>=0?'pos':'neg')+'"><b>'+(totA<0?'-':'')+'$'+num(Math.abs(totA),0)+'</b></td><td>'+(totU?'<b>US$ '+num(totU)+'</b>':'—')+'</td><td></td></tr></table>';
+}
+
+function tab(n){
+  [1,2,3].forEach(function(i){
+    document.getElementById('v'+i).style.display = i===n?'':'none';
+    document.getElementById('t'+i).className = i===n?'on':'';
+  });
+  if(n===3) cargarHist();
+}
+
+// ---- alta ----
+function abrir(tipo){
+  document.getElementById('tipo').value = tipo;
+  ['monto','cot','cliente','nota'].forEach(function(k){document.getElementById(k).value='';});
+  document.getElementById('m').classList.add('on'); prev();
+  setTimeout(function(){document.getElementById('monto').focus();},50);
+}
+function cerrar(){ document.getElementById('m').classList.remove('on'); }
+function prev(){
+  var par = document.getElementById('par').value.split('|');
+  document.getElementById('lMonto').textContent = 'Monto en '+par[0];
+  var m = parseFloat(document.getElementById('monto').value), c = parseFloat(document.getElementById('cot').value);
+  var t = document.getElementById('tipo').value;
+  document.getElementById('pv').textContent = (m>0&&c>0)
+    ? (t==='compra'?'Pagás ':'Cobrás ')+sym(par[1])+num(m*c, par[1]==='ARS'?0:2)
+    : '—';
+}
+async function guardar(){
+  var par = document.getElementById('par').value.split('|');
+  var m = parseFloat(document.getElementById('monto').value), c = parseFloat(document.getElementById('cot').value);
+  if(!(m>0) || !(c>0)){ toast('Completá monto y cotización'); return; }
+  var d = {fecha:document.getElementById('fecha').value, moneda:par[0], contra:par[1], tipo:document.getElementById('tipo').value,
+    monto:m, cotizacion:c, cliente:document.getElementById('cliente').value.trim()||null, nota:document.getElementById('nota').value.trim()||null};
+  var r = await sb('cdv_operaciones',{method:'POST',body:JSON.stringify(d)});
+  if(r){ cerrar(); toast('Operación guardada'); cargarDia(); }
+}
+async function borrar(id){
+  if(!confirm('¿Eliminar esta operación?')) return;
+  var r = await sb('cdv_operaciones?id=eq.'+id,{method:'DELETE'});
+  if(r){ cargarDia(); }
+}
+
+document.getElementById('fecha').value = hoy();
+cargarDia();
+</script>
+</body>
+</html>
