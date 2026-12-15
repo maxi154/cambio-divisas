@@ -68,7 +68,7 @@ th{color:var(--mut);font-weight:500;font-size:12px}
     <div class="panel"><div class="grid" id="resTop"></div></div>
     <div id="pares"></div>
     <div class="panel" style="font-size:13px;color:var(--mut)">
-      Ganancia = unidades que compraron y vendieron en el día (el menor de los dos lados) × (cotización promedio de venta − cotización promedio de compra). Lo que sobra de un lado queda como "falta comprar" o "falta vender".
+      Lo que queda sin cerrar un día (te sobra para vender o te falta comprar) pasa al día siguiente con su cotización, y la ganancia se acredita el día en que se cierra. Ganancia del día = unidades cerradas (el menor entre compras y ventas, incluyendo el arrastre) × (cotización promedio de venta − cotización promedio de compra).
     </div>
   </div>
 
@@ -99,7 +99,7 @@ th{color:var(--mut);font-weight:500;font-size:12px}
 <script>
 var SB_URL = 'https://vzykoqhetzruthsxqnea.supabase.co';
 var SB_KEY = 'sb_publishable_8UY_9R0y1s7eEvV_TMFATQ_oMdsFj0P';
-var ops = [], hist = [];
+var ops = [];
 
 function hoy(){ var d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
@@ -118,57 +118,83 @@ async function sb(path, opts){
   }catch(e){ toast('Sin conexión'); return null; }
 }
 
-// ---- cálculo (por par y por día) ----
-function calcular(lista){
+// ---- cálculo (por par y por día, con arrastre de días anteriores) ----
+function calcular(lista, carry){
+  carry = carry || {};
   var map = {};
+  function get(m,c){ var k=m+'|'+c; return map[k]=map[k]||{moneda:m,contra:c,cU:0,cT:0,vU:0,vT:0,lastC:0,lastV:0,n:0,carryU:0,carrySide:'',carryP:0}; }
+  Object.keys(carry).forEach(function(k){
+    var c=carry[k], a=k.split('|'), p=get(a[0],a[1]);
+    p.carrySide=c.side; p.carryU=c.units; p.carryP=c.price;
+    if(c.side==='compra'){ p.cU+=c.units; p.cT+=c.units*c.price; } else { p.vU+=c.units; p.vT+=c.units*c.price; }
+  });
   lista.forEach(function(o){
-    var k = o.moneda+'|'+o.contra;
-    var p = map[k] = map[k] || {moneda:o.moneda,contra:o.contra,cU:0,cT:0,vU:0,vT:0,lastC:0,lastV:0,n:0};
+    var p = get(o.moneda,o.contra);
     var u = Number(o.monto), c = Number(o.cotizacion);
     if(o.tipo==='compra'){ p.cU+=u; p.cT+=u*c; p.lastC=c; } else { p.vU+=u; p.vT+=u*c; p.lastV=c; }
     p.n++;
   });
   return Object.keys(map).map(function(k){
     var p = map[k];
+    p.hoyC = p.cU - (p.carrySide==='compra'?p.carryU:0);
+    p.hoyV = p.vU - (p.carrySide==='venta'?p.carryU:0);
     p.pc = p.cU ? p.cT/p.cU : 0;
     p.pv = p.vU ? p.vT/p.vU : 0;
     p.cerrado = Math.min(p.cU, p.vU);
     p.ganancia = p.cerrado ? p.cerrado*(p.pv-p.pc) : 0;
     p.dif = p.cU - p.vU;                 // >0 sobra para vender, <0 falta comprar
-    // proyección: lo pendiente al último precio del lado opuesto
     p.proy = 0;
     if(p.dif>0 && p.lastV) p.proy = p.dif*(p.lastV-p.pc);
     if(p.dif<0 && p.lastC) p.proy = (-p.dif)*(p.pv-p.lastC);
     return p;
   }).sort(function(a,b){return (a.moneda+a.contra)<(b.moneda+b.contra)?-1:1;});
 }
+function nextCarry(pares){
+  var c = {};
+  pares.forEach(function(p){
+    var k = p.moneda+'|'+p.contra;
+    if(p.dif>0.005) c[k] = {side:'compra',units:p.dif,price:p.pc};
+    else if(p.dif<-0.005) c[k] = {side:'venta',units:-p.dif,price:p.pv};
+  });
+  return c;
+}
+// recorre los días en orden; si f viene, solo los anteriores a f
+function procesar(todas, f){
+  var porDia = {};
+  todas.forEach(function(o){ (porDia[o.fecha]=porDia[o.fecha]||[]).push(o); });
+  var dias = Object.keys(porDia).sort(), carry = {}, res = {};
+  dias.forEach(function(d){
+    if(f && d>=f) return;
+    var p = calcular(porDia[d], carry);
+    res[d] = {pares:p, carryIn:carry, ops:porDia[d]};
+    carry = nextCarry(p);
+  });
+  return {res:res, carry:carry, dias:Object.keys(res).sort()};
+}
 function gananciaARS(pares){ return pares.filter(function(p){return p.contra==='ARS';}).reduce(function(s,p){return s+p.ganancia;},0); }
 function gananciaUSD(pares){ return pares.filter(function(p){return p.contra==='USD';}).reduce(function(s,p){return s+p.ganancia;},0); }
 
 // ---- carga ----
+var todas = [];
 async function cargarDia(){
   var f = document.getElementById('fecha').value;
-  var r = await sb('cdv_operaciones?fecha=eq.'+f+'&select=*&order=creado.asc&limit=1000');
-  if(r) ops = r;
-  render();
-}
-async function cargarHist(){
-  var desde = new Date(); desde.setDate(desde.getDate()-60);
-  var d = desde.getFullYear()+'-'+String(desde.getMonth()+1).padStart(2,'0')+'-'+String(desde.getDate()).padStart(2,'0');
   var all = [], from = 0;
   while(true){
-    var r = await sb('cdv_operaciones?fecha=gte.'+d+'&select=fecha,moneda,contra,tipo,monto,cotizacion&order=fecha.desc',
-      {headers:{'Range':from+'-'+(from+999)}});
-    if(!r) break; all = all.concat(r);
+    var r = await sb('cdv_operaciones?select=*&order=fecha.asc,creado.asc',{headers:{'Range':from+'-'+(from+999)}});
+    if(!r){ return; } all = all.concat(r);
     if(r.length<1000) break; from += 1000;
   }
-  hist = all; renderHist();
+  todas = all;
+  ops = todas.filter(function(o){return o.fecha===f;});
+  render(); renderHist();
 }
 function cambiarFecha(){ cargarDia(); }
 
 // ---- render ----
 function render(){
-  var pares = calcular(ops);
+  var f = document.getElementById('fecha').value;
+  var carryIn = procesar(todas, f).carry;
+  var pares = calcular(ops, carryIn);
   var gA = gananciaARS(pares), gU = gananciaUSD(pares);
   var top = '<div class="big"><b class="'+(gA>=0?'pos':'neg')+'">'+(gA<0?'-':'')+'$'+num(Math.abs(gA),0)+'</b><span>Ganancia del día (pesos)</span></div>';
   if(pares.some(function(p){return p.contra==='USD';})) top += '<div class="big"><b class="'+(gU>=0?'pos':'neg')+'">US$ '+num(gU)+'</b><span>Ganancia USDT/USD</span></div>';
@@ -179,22 +205,23 @@ function render(){
   if(!pares.length){ el.innerHTML = '<div class="empty">No hay operaciones cargadas para este día</div>'; }
   else el.innerHTML = pares.map(function(p){
     var s = sym(p.contra);
+    var arr = p.carryU ? '<div class="alert" style="background:#0e1a33;border-color:var(--blue)">↪ Arrastre de días anteriores: '+(p.carrySide==='compra'?'te sobraban <b>'+num(p.carryU)+' '+p.moneda+'</b> por vender':'te faltaban comprar <b>'+num(p.carryU)+' '+p.moneda+'</b>')+' (cotiz. '+s+num(p.carryP)+').</div>' : '';
     var estado;
     if(Math.abs(p.dif)<0.005) estado = '<div class="alert okk">✅ Posición cerrada: compraste y vendiste lo mismo.</div>';
-    else if(p.dif>0) estado = '<div class="alert">⚠️ Compraste de más: te quedan <b>'+num(p.dif)+' '+p.moneda+'</b> por <b>vender</b>.'+
-      (p.proy?' Si los vendés a la última venta ('+s+num(p.lastV)+') ganarías ~<b>'+s+num(p.proy,0)+'</b> más.':(p.lastV?'':' (todavía no hay ventas para estimar)'))+'</div>';
-    else estado = '<div class="alert">⚠️ Vendiste de más: te faltan <b>'+num(-p.dif)+' '+p.moneda+'</b> por <b>comprar</b>.'+
-      (p.proy?' Si los comprás a la última compra ('+s+num(p.lastC)+') ganarías ~<b>'+s+num(p.proy,0)+'</b> más.':(p.lastC?'':' (todavía no hay compras para estimar)'))+'</div>';
+    else if(p.dif>0) estado = '<div class="alert">⚠️ Te quedan <b>'+num(p.dif)+' '+p.moneda+'</b> por <b>vender</b> (pasan al día siguiente).'+
+      (p.proy?' Si los vendés a la última venta ('+s+num(p.lastV)+') ganarías ~<b>'+s+num(p.proy,0)+'</b> más.':'')+'</div>';
+    else estado = '<div class="alert">⚠️ Te faltan <b>'+num(-p.dif)+' '+p.moneda+'</b> por <b>comprar</b> (pasan al día siguiente).'+
+      (p.proy?' Si los comprás a la última compra ('+s+num(p.lastC)+') ganarías ~<b>'+s+num(p.proy,0)+'</b> más.':'')+'</div>';
     return '<div class="par"><h3><span>'+p.moneda+' / '+(p.contra==='ARS'?'pesos':p.contra)+'</span>'+
       '<span class="'+(p.ganancia>=0?'pos':'neg')+'">'+(p.ganancia<0?'-':'')+s+num(Math.abs(p.ganancia),0)+'</span></h3>'+
       '<div class="kv">'+
-      '<div><span>Compraste</span><b>'+num(p.cU)+'</b></div>'+
+      '<div><span>Compraste hoy</span><b>'+num(p.hoyC)+'</b></div>'+
       '<div><span>Cotiz. prom. compra</span><b>'+(p.cU?s+num(p.pc):'—')+'</b></div>'+
-      '<div><span>Vendiste</span><b>'+num(p.vU)+'</b></div>'+
+      '<div><span>Vendiste hoy</span><b>'+num(p.hoyV)+'</b></div>'+
       '<div><span>Cotiz. prom. venta</span><b>'+(p.vU?s+num(p.pv):'—')+'</b></div>'+
       '<div><span>Cerrado (ganancia sobre)</span><b>'+num(p.cerrado)+'</b></div>'+
       '<div><span>Spread prom.</span><b>'+((p.cU&&p.vU)?s+num(p.pv-p.pc):'—')+'</b></div>'+
-      '</div>'+estado+'</div>';
+      '</div>'+arr+estado+'</div>';
   }).join('');
 
   var o = document.getElementById('ops');
@@ -210,20 +237,19 @@ function render(){
 }
 
 function renderHist(){
-  var dias = {};
-  hist.forEach(function(o){ (dias[o.fecha]=dias[o.fecha]||[]).push(o); });
-  var keys = Object.keys(dias).sort().reverse();
+  var pr = procesar(todas, null);
+  var keys = pr.dias.slice().reverse().slice(0,60);
   if(!keys.length){ document.getElementById('hist').innerHTML='<div class="empty">Sin datos</div>'; return; }
   var totA=0, totU=0;
   var rows = keys.map(function(k){
-    var p = calcular(dias[k]), a = gananciaARS(p), u = gananciaUSD(p); totA+=a; totU+=u;
+    var d = pr.res[k], p = d.pares, a = gananciaARS(p), u = gananciaUSD(p); totA+=a; totU+=u;
     var pend = p.filter(function(x){return Math.abs(x.dif)>=0.005;}).map(function(x){
       return (x.dif>0?'vender ':'comprar ')+num(Math.abs(x.dif))+' '+x.moneda; }).join(', ');
-    return '<tr><td>'+k.split('-').reverse().join('/')+'</td><td>'+dias[k].length+'</td>'+
+    return '<tr><td>'+k.split('-').reverse().join('/')+'</td><td>'+d.ops.length+'</td>'+
       '<td class="'+(a>=0?'pos':'neg')+'">'+(a<0?'-':'')+'$'+num(Math.abs(a),0)+'</td>'+
       '<td>'+(u?'US$ '+num(u):'—')+'</td><td style="text-align:left;font-size:12px;color:var(--mut)">'+(pend||'cerrado')+'</td></tr>';
   }).join('');
-  document.getElementById('hist').innerHTML = '<table><tr><th>Día</th><th>Ops</th><th>Ganancia $</th><th>USDT/USD</th><th style="text-align:left">Pendiente</th></tr>'+rows+
+  document.getElementById('hist').innerHTML = '<table><tr><th>Día</th><th>Ops</th><th>Ganancia $</th><th>USDT/USD</th><th style="text-align:left">Pendiente al cierre</th></tr>'+rows+
     '<tr><td><b>Total</b></td><td></td><td class="'+(totA>=0?'pos':'neg')+'"><b>'+(totA<0?'-':'')+'$'+num(Math.abs(totA),0)+'</b></td><td>'+(totU?'<b>US$ '+num(totU)+'</b>':'—')+'</td><td></td></tr></table>';
 }
 
@@ -232,7 +258,6 @@ function tab(n){
     document.getElementById('v'+i).style.display = i===n?'':'none';
     document.getElementById('t'+i).className = i===n?'on':'';
   });
-  if(n===3) cargarHist();
 }
 
 // ---- alta ----
