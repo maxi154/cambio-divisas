@@ -62,6 +62,7 @@ th{color:var(--mut);font-weight:500;font-size:12px}
     <button id="t1" class="on" onclick="tab(1)">Cierre del día</button>
     <button id="t2" onclick="tab(2)">Operaciones</button>
     <button id="t3" onclick="tab(3)">Historial</button>
+    <button id="t4" onclick="tab(4)">Cheques</button>
   </div>
 
   <div id="v1">
@@ -74,6 +75,16 @@ th{color:var(--mut);font-weight:500;font-size:12px}
 
   <div id="v2" style="display:none"><div class="panel"><h2>Operaciones del día</h2><div class="scroll" id="ops"></div></div></div>
   <div id="v3" style="display:none"><div class="panel"><h2>Ganancia por día (últimos 60 días)</h2><div class="scroll" id="hist"></div></div></div>
+
+  <div id="v4" style="display:none">
+    <div class="panel"><div class="grid" id="chStats"></div></div>
+    <div class="panel" style="display:flex;gap:8px;flex-wrap:wrap">
+      <input id="chq" placeholder="Buscar cliente, N° de cheque, banco..." oninput="renderCh()" style="flex:2;min-width:180px">
+      <select id="chFiltro" onchange="renderCh()" style="flex:1;min-width:150px"><option value="deuda">Con saldo a pagar</option><option value="pagados">Pagados completos</option><option value="">Todos</option></select>
+      <button onclick="abrirCh()">+ Cheque</button>
+    </div>
+    <div id="chList"></div>
+  </div>
 </main>
 
 <div class="modal" id="m"><div class="box">
@@ -93,6 +104,34 @@ th{color:var(--mut);font-weight:500;font-size:12px}
     <button class="sec" onclick="cerrar()">Cancelar</button>
     <button onclick="guardar()">Guardar</button>
   </div>
+</div></div>
+<div class="modal" id="mCh"><div class="box">
+  <h2 id="chTitulo" style="margin:0 0 12px">Nuevo cheque</h2>
+  <div class="f2">
+    <div><label>Cliente (quien nos lo dio) *</label><input id="ch_cliente"></div>
+    <div><label>N° de cheque / identificación</label><input id="ch_nro"></div>
+    <div><label>Banco</label><input id="ch_banco"></div>
+    <div><label>Librador (quien firma)</label><input id="ch_librador"></div>
+    <div><label>Monto del cheque ($) *</label><input id="ch_monto" type="number" inputmode="decimal" step="any" oninput="prevCh()"></div>
+    <div><label>% que cobramos *</label><input id="ch_pct" type="number" inputmode="decimal" step="any" oninput="prevCh()"></div>
+    <div><label>Fecha de ingreso</label><input id="ch_ingreso" type="date"></div>
+    <div><label>Fecha de cobro del cheque</label><input id="ch_cobro" type="date"></div>
+    <div><label>Estado del cheque</label><select id="ch_estado"><option value="cartera">En cartera</option><option value="cobrado">Cobrado</option><option value="rechazado">Rechazado</option></select></div>
+    <div id="ch_entregaBox"><label>Le entregamos ahora ($, opcional)</label><input id="ch_entrega" type="number" inputmode="decimal" step="any"></div>
+    <div style="grid-column:1/-1"><label>Nota (opcional)</label><input id="ch_nota"></div>
+  </div>
+  <div class="preview" id="ch_prev">—</div>
+  <div style="display:flex;gap:8px;justify-content:flex-end"><button class="sec" onclick="cerrar2('mCh')">Cancelar</button><button onclick="guardarCh()">Guardar</button></div>
+</div></div>
+<div class="modal" id="mPago"><div class="box">
+  <h2 style="margin:0 0 6px">Registrar pago al cliente</h2>
+  <p id="pgInfo" style="margin:0 0 12px;color:var(--mut)"></p>
+  <div class="f2">
+    <div><label>Monto entregado ($)</label><input id="pg_monto" type="number" inputmode="decimal" step="any"></div>
+    <div><label>Fecha</label><input id="pg_fecha" type="date"></div>
+    <div style="grid-column:1/-1"><label>Nota (opcional)</label><input id="pg_nota"></div>
+  </div>
+  <div style="display:flex;gap:8px;justify-content:flex-end"><button class="sec" onclick="cerrar2('mPago')">Cancelar</button><button onclick="guardarPago()">Guardar pago</button></div>
 </div></div>
 <div id="toast"></div>
 
@@ -254,10 +293,11 @@ function renderHist(){
 }
 
 function tab(n){
-  [1,2,3].forEach(function(i){
+  [1,2,3,4].forEach(function(i){
     document.getElementById('v'+i).style.display = i===n?'':'none';
     document.getElementById('t'+i).className = i===n?'on':'';
   });
+  if(n===4) cargarCh();
 }
 
 // ---- alta ----
@@ -291,6 +331,148 @@ async function borrar(id){
   var r = await sb('cdv_operaciones?id=eq.'+id,{method:'DELETE'});
   if(r){ cargarDia(); }
 }
+
+// ---- CHEQUES ----
+var chs = [], pgs = [], chEdit = null, pagoCh = null;
+function fmtF(d){ return d ? d.split('-').reverse().join('/') : '—'; }
+async function pageAll(path){
+  var all = [], from = 0;
+  while(true){
+    var r = await sb(path,{headers:{'Range':from+'-'+(from+999)}});
+    if(!r) return null; all = all.concat(r);
+    if(r.length<1000) break; from += 1000;
+  }
+  return all;
+}
+async function cargarCh(){
+  var a = await pageAll('cdv_cheques?select=*&order=creado.desc');
+  var b = await pageAll('cdv_cheque_pagos?select=*&order=fecha.asc,creado.asc');
+  if(a) chs = a; if(b) pgs = b;
+  renderCh();
+}
+function chCalc(c){
+  var com = Math.round(c.monto*c.porcentaje)/100;
+  var neto = Math.round((c.monto-com)*100)/100;
+  var pagado = pgs.filter(function(p){return p.cheque_id===c.id;}).reduce(function(t,p){return t+Number(p.monto);},0);
+  return {com:com, neto:neto, pagado:pagado, saldo:Math.round((neto-pagado)*100)/100};
+}
+function renderCh(){
+  var m0 = hoy().slice(0,7);
+  var cartera = chs.filter(function(c){return c.estado==='cartera';});
+  var deuda = 0, comMes = 0;
+  chs.forEach(function(c){
+    var k = chCalc(c);
+    if(c.estado!=='rechazado'){ deuda += Math.max(0,k.saldo); if(c.fecha_ingreso.slice(0,7)===m0) comMes += k.com; }
+  });
+  document.getElementById('chStats').innerHTML =
+    '<div class="big"><b>'+cartera.length+'</b><span>Cheques en cartera</span></div>'+
+    '<div class="big"><b style="font-size:22px">$'+num(cartera.reduce(function(t,c){return t+Number(c.monto);},0),0)+'</b><span>Valor de cheques en cartera</span></div>'+
+    '<div class="big"><b class="'+(deuda>0?'neg':'')+'" style="font-size:22px">$'+num(deuda,0)+'</b><span>Falta pagar a clientes</span></div>'+
+    '<div class="big"><b class="pos" style="font-size:22px">$'+num(comMes,0)+'</b><span>Comisión del mes</span></div>';
+  var q = document.getElementById('chq').value.toLowerCase().trim(), f = document.getElementById('chFiltro').value;
+  var rows = chs.filter(function(c){
+    var k = chCalc(c);
+    if(f==='deuda' && !(k.saldo>0.5 && c.estado!=='rechazado')) return false;
+    if(f==='pagados' && k.saldo>0.5) return false;
+    if(q && [c.cliente,c.nro_cheque,c.banco,c.librador,c.numero].join(' ').toLowerCase().indexOf(q)<0) return false;
+    return true;
+  });
+  var el = document.getElementById('chList');
+  if(!rows.length){ el.innerHTML = '<div class="empty">No hay cheques para mostrar</div>'; return; }
+  el.innerHTML = rows.map(function(c){
+    var k = chCalc(c), ps = pgs.filter(function(p){return p.cheque_id===c.id;});
+    var est = {cartera:'En cartera',cobrado:'Cobrado',rechazado:'Rechazado'}[c.estado]||c.estado;
+    var pagoTag = k.saldo<=0.5 ? '<span class="tag c">PAGADO</span>' : '<span class="tag v">DEBEMOS $'+num(k.saldo,0)+'</span>';
+    return '<div class="par"><h3><span>'+esc(c.cliente)+' <small style="color:var(--mut)">· cheque '+(c.nro_cheque?esc(c.nro_cheque):'#'+c.numero)+'</small></span><span>'+pagoTag+'</span></h3>'+
+      '<div class="kv">'+
+      '<div><span>Monto del cheque</span><b>$'+num(c.monto,0)+'</b></div>'+
+      '<div><span>Cobramos</span><b>'+num(c.porcentaje,2)+'% = $'+num(k.com,0)+'</b></div>'+
+      '<div><span>Le damos</span><b>$'+num(k.neto,0)+'</b></div>'+
+      '<div><span>Ya pagado</span><b>$'+num(k.pagado,0)+'</b></div>'+
+      '<div><span>Saldo a pagar</span><b class="'+(k.saldo>0.5?'neg':'pos')+'">$'+num(Math.max(0,k.saldo),0)+'</b></div>'+
+      '<div><span>Estado</span><b>'+est+'</b></div>'+
+      '<div><span>Ingresó</span><b>'+fmtF(c.fecha_ingreso)+'</b></div>'+
+      '<div><span>Fecha de cobro</span><b>'+fmtF(c.fecha_cobro)+'</b></div>'+
+      '</div>'+
+      ((c.banco||c.librador||c.nota)?'<div style="margin-top:8px;font-size:13px;color:var(--mut)">'+[c.banco?'Banco: '+esc(c.banco):'',c.librador?'Librador: '+esc(c.librador):'',c.nota?esc(c.nota):''].filter(Boolean).join(' · ')+'</div>':'')+
+      (ps.length?'<div style="margin-top:8px;font-size:13px">'+ps.map(function(p){
+        return '<div style="display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-top:1px solid var(--line)"><span>💵 '+fmtF(p.fecha)+' — <b>$'+num(p.monto,0)+'</b>'+(p.nota?' <span style="color:var(--mut)">'+esc(p.nota)+'</span>':'')+'</span>'+
+          '<button class="sec sm" onclick="borrarPago(\''+p.id+'\')">✕</button></div>'; }).join('')+'</div>':'')+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">'+
+      (k.saldo>0.5?'<button class="sm compra" onclick="abrirPago(\''+c.id+'\')">+ Registrar pago</button>':'')+
+      '<button class="sec sm" onclick="abrirCh(\''+c.id+'\')">Editar</button>'+
+      '<button class="sec sm" onclick="borrarCh(\''+c.id+'\')">🗑</button></div></div>';
+  }).join('');
+}
+function prevCh(){
+  var m = parseFloat(document.getElementById('ch_monto').value), p = parseFloat(document.getElementById('ch_pct').value);
+  var el = document.getElementById('ch_prev');
+  if(!(m>0) || isNaN(p)){ el.textContent='—'; return; }
+  var com = Math.round(m*p)/100;
+  el.textContent = 'Cobrás $'+num(com,0)+' · Le das $'+num(m-com,0);
+}
+function abrirCh(id){
+  chEdit = id || null;
+  var c = id ? chs.find(function(x){return x.id===id;}) : {};
+  document.getElementById('chTitulo').textContent = id ? 'Editar cheque' : 'Nuevo cheque';
+  document.getElementById('ch_cliente').value = c.cliente||'';
+  document.getElementById('ch_nro').value = c.nro_cheque||'';
+  document.getElementById('ch_banco').value = c.banco||'';
+  document.getElementById('ch_librador').value = c.librador||'';
+  document.getElementById('ch_monto').value = c.monto==null?'':c.monto;
+  document.getElementById('ch_pct').value = c.porcentaje==null?'':c.porcentaje;
+  document.getElementById('ch_ingreso').value = c.fecha_ingreso || hoy();
+  document.getElementById('ch_cobro').value = c.fecha_cobro || '';
+  document.getElementById('ch_estado').value = c.estado || 'cartera';
+  document.getElementById('ch_nota').value = c.nota || '';
+  document.getElementById('ch_entrega').value = '';
+  document.getElementById('ch_entregaBox').style.display = id ? 'none' : '';
+  prevCh(); document.getElementById('mCh').classList.add('on');
+}
+async function guardarCh(){
+  var v = function(k){return document.getElementById(k).value.trim();};
+  var monto = parseFloat(v('ch_monto')), pct = parseFloat(v('ch_pct'));
+  if(!v('ch_cliente')){ toast('Falta el cliente'); return; }
+  if(!(monto>0) || isNaN(pct) || pct<0 || pct>=100){ toast('Revisá monto y porcentaje'); return; }
+  var nro = v('ch_nro');
+  if(nro && chs.some(function(x){return x.nro_cheque && x.nro_cheque.toLowerCase()===nro.toLowerCase() && x.id!==chEdit;}) && !confirm('Ya hay un cheque con ese número. ¿Cargarlo igual?')) return;
+  var d = {cliente:v('ch_cliente'), nro_cheque:nro||null, banco:v('ch_banco')||null, librador:v('ch_librador')||null,
+    monto:monto, porcentaje:pct, fecha_ingreso:v('ch_ingreso')||hoy(), fecha_cobro:v('ch_cobro')||null, estado:v('ch_estado'), nota:v('ch_nota')||null};
+  var entrega = parseFloat(v('ch_entrega'));
+  var neto = monto - Math.round(monto*pct)/100;
+  if(!chEdit && entrega>neto+0.5){ toast('Lo entregado no puede superar lo que le damos ($'+num(neto,0)+')'); return; }
+  var r = chEdit
+    ? await sb('cdv_cheques?id=eq.'+chEdit,{method:'PATCH',body:JSON.stringify(d)})
+    : await sb('cdv_cheques',{method:'POST',body:JSON.stringify(d)});
+  if(!r) return;
+  if(!chEdit && entrega>0 && r[0]) await sb('cdv_cheque_pagos',{method:'POST',body:JSON.stringify({cheque_id:r[0].id,fecha:d.fecha_ingreso,monto:entrega,nota:'Entrega inicial'})});
+  cerrar2('mCh'); toast('Cheque guardado'); cargarCh();
+}
+async function borrarCh(id){
+  if(!confirm('¿Eliminar este cheque y sus pagos? No se puede deshacer.')) return;
+  var r = await sb('cdv_cheques?id=eq.'+id,{method:'DELETE'});
+  if(r) cargarCh();
+}
+function abrirPago(id){
+  pagoCh = id; var c = chs.find(function(x){return x.id===id;}), k = chCalc(c);
+  document.getElementById('pgInfo').textContent = c.cliente+' · saldo a pagar $'+num(k.saldo,0);
+  document.getElementById('pg_monto').value = k.saldo; document.getElementById('pg_fecha').value = hoy(); document.getElementById('pg_nota').value = '';
+  document.getElementById('mPago').classList.add('on');
+}
+async function guardarPago(){
+  var m = parseFloat(document.getElementById('pg_monto').value);
+  if(!(m>0)){ toast('Poné el monto'); return; }
+  var c = chs.find(function(x){return x.id===pagoCh;}), k = chCalc(c);
+  if(m>k.saldo+0.5 && !confirm('El pago supera el saldo ($'+num(k.saldo,0)+'). ¿Registrarlo igual?')) return;
+  var r = await sb('cdv_cheque_pagos',{method:'POST',body:JSON.stringify({cheque_id:pagoCh,fecha:document.getElementById('pg_fecha').value||hoy(),monto:m,nota:document.getElementById('pg_nota').value.trim()||null})});
+  if(r){ cerrar2('mPago'); toast('Pago registrado'); cargarCh(); }
+}
+async function borrarPago(id){
+  if(!confirm('¿Eliminar este pago?')) return;
+  var r = await sb('cdv_cheque_pagos?id=eq.'+id,{method:'DELETE'});
+  if(r) cargarCh();
+}
+function cerrar2(id){ document.getElementById(id).classList.remove('on'); }
 
 document.getElementById('fecha').value = hoy();
 cargarDia();
