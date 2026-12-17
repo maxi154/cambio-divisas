@@ -82,7 +82,7 @@ th{color:var(--mut);font-weight:500;font-size:12px}
     <div class="panel"><div class="grid" id="chStats"></div></div>
     <div class="panel" style="display:flex;gap:8px;flex-wrap:wrap">
       <input id="chq" placeholder="Buscar cliente, N° de cheque, banco..." oninput="renderCh()" style="flex:2;min-width:180px">
-      <select id="chFiltro" onchange="renderCh()" style="flex:1;min-width:150px"><option value="deuda">Con saldo a pagar</option><option value="pagados">Pagados completos</option><option value="">Todos</option></select>
+      <select id="chFiltro" onchange="renderCh()" style="flex:1;min-width:150px"><option value="deuda">Con saldo a pagar</option><option value="pagados">Pagados completos</option><option value="sinretirar">Ganancia sin retirar</option><option value="">Todos</option></select>
       <button onclick="abrirCh()">+ Cheque</button>
     </div>
     <div id="chList"></div>
@@ -125,6 +125,7 @@ th{color:var(--mut);font-weight:500;font-size:12px}
     <div><label>Fecha de ingreso</label><input id="ch_ingreso" type="date"></div>
     <div><label>Fecha de cobro del cheque</label><input id="ch_cobro" type="date"></div>
     <div><label>Estado del cheque</label><select id="ch_estado"><option value="cartera">En cartera</option><option value="cobrado">Cobrado</option><option value="rechazado">Rechazado</option></select></div>
+    <div><label>Ganancia</label><select id="ch_ret"><option value="si">Retirada al ingreso</option><option value="no">Sin retirar</option></select></div>
     <div id="ch_entregaBox"><label>Le entregamos ahora ($, opcional)</label><input id="ch_entrega" type="number" inputmode="decimal" step="any"></div>
     <div style="grid-column:1/-1"><label>Nota (opcional)</label><input id="ch_nota"></div>
   </div>
@@ -367,15 +368,19 @@ function chCalc(c){
 function renderCh(){
   var m0 = hoy().slice(0,7);
   var cartera = chs.filter(function(c){return c.estado==='cartera';});
-  var deuda = 0, comMes = 0, comHoy = 0;
+  var deuda = 0, comMes = 0, comHoy = 0, sinRet = 0, recuperar = 0;
   chs.forEach(function(c){
     var k = chCalc(c);
+    if(c.estado==='rechazado' && c.ganancia_retirada) recuperar += k.com;
+    if(c.estado!=='rechazado' && !c.ganancia_retirada) sinRet += k.com;
     if(c.estado!=='rechazado'){ deuda += Math.max(0,k.saldo); if(c.fecha_ingreso.slice(0,7)===m0) comMes += k.com; if(c.fecha_ingreso===hoy()) comHoy += k.com; }
   });
   document.getElementById('chStats').innerHTML =
     '<div class="big"><b>'+cartera.length+'</b><span>Cheques en cartera</span></div>'+
     '<div class="big"><b style="font-size:22px">$'+num(cartera.reduce(function(t,c){return t+Number(c.monto);},0),0)+'</b><span>Valor de cheques en cartera</span></div>'+
     '<div class="big"><b class="'+(deuda>0?'neg':'')+'" style="font-size:22px">$'+num(deuda,0)+'</b><span>Falta pagar a clientes</span></div>'+
+    '<div class="big"><b class="'+(sinRet>0?'neg':'')+'" style="font-size:22px">$'+num(sinRet,0)+'</b><span>Ganancia sin retirar</span></div>'+
+    (recuperar>0?'<div class="big"><b class="neg" style="font-size:22px">$'+num(recuperar,0)+'</b><span>⚠️ Retirada de cheques rechazados (a recuperar)</span></div>':'')+
     '<div class="big"><b class="pos" style="font-size:22px">$'+num(comHoy,0)+'</b><span>Comisión de hoy</span></div>'+
     '<div class="big"><b class="pos" style="font-size:22px">$'+num(comMes,0)+'</b><span>Comisión del mes</span></div>';
   renderChHist();
@@ -384,6 +389,7 @@ function renderCh(){
     var k = chCalc(c);
     if(f==='deuda' && !(k.saldo>0.5 && c.estado!=='rechazado')) return false;
     if(f==='pagados' && k.saldo>0.5) return false;
+    if(f==='sinretirar' && (c.ganancia_retirada || c.estado==='rechazado')) return false;
     if(q && [c.cliente,c.nro_cheque,c.banco,c.librador,c.numero].join(' ').toLowerCase().indexOf(q)<0) return false;
     return true;
   });
@@ -392,7 +398,7 @@ function renderCh(){
   el.innerHTML = rows.map(function(c){
     var k = chCalc(c), ps = pgs.filter(function(p){return p.cheque_id===c.id;});
     var est = {cartera:'En cartera',cobrado:'Cobrado',rechazado:'Rechazado'}[c.estado]||c.estado;
-    var pagoTag = k.saldo<=0.5 ? '<span class="tag c">PAGADO</span>' : '<span class="tag v">DEBEMOS $'+num(k.saldo,0)+'</span>';
+    var pagoTag = c.estado==='rechazado' ? '<span class="tag v">RECHAZADO</span>' : k.saldo<=0.5 ? '<span class="tag c">PAGADO</span>' : '<span class="tag v">DEBEMOS $'+num(k.saldo,0)+'</span>';
     return '<div class="par"><h3><span>'+esc(c.cliente)+' <small style="color:var(--mut)">· cheque '+(c.nro_cheque?esc(c.nro_cheque):'#'+c.numero)+'</small></span><span>'+pagoTag+'</span></h3>'+
       '<div class="kv">'+
       '<div><span>Monto del cheque</span><b>$'+num(c.monto,0)+'</b></div>'+
@@ -401,6 +407,7 @@ function renderCh(){
       '<div><span>Ya pagado</span><b>$'+num(k.pagado,0)+'</b></div>'+
       '<div><span>Saldo a pagar</span><b class="'+(k.saldo>0.5?'neg':'pos')+'">$'+num(Math.max(0,k.saldo),0)+'</b></div>'+
       '<div><span>Estado</span><b>'+est+'</b></div>'+
+      '<div><span>Ganancia</span><b class="'+(c.ganancia_retirada?'pos':'neg')+'">'+(c.ganancia_retirada?'✓ Retirada '+fmtF(c.fecha_retiro_ganancia):'Sin retirar')+'</b></div>'+
       '<div><span>Ingresó</span><b>'+fmtF(c.fecha_ingreso)+'</b></div>'+
       '<div><span>Fecha de cobro</span><b>'+fmtF(c.fecha_cobro)+'</b></div>'+
       '</div>'+
@@ -410,6 +417,8 @@ function renderCh(){
           '<button class="sec sm" onclick="borrarPago(\''+p.id+'\')">✕</button></div>'; }).join('')+'</div>':'')+
       '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">'+
       (k.saldo>0.5?'<button class="sm compra" onclick="abrirPago(\''+c.id+'\')">+ Registrar pago</button>':'')+
+      (c.ganancia_retirada?'<button class="sec sm" onclick="retirarGan(\''+c.id+'\',false)">↩ Deshacer retiro</button>':'<button class="sm" onclick="retirarGan(\''+c.id+'\',true)">💰 Retirar ganancia $'+num(k.com,0)+'</button>')+
+      (c.estado==='rechazado'&&c.ganancia_retirada?'<span style="color:var(--bad);font-size:13px;align-self:center">⚠️ Rechazado con ganancia ya retirada</span>':'')+
       '<button class="sec sm" onclick="abrirCh(\''+c.id+'\')">Editar</button>'+
       '<button class="sec sm" onclick="borrarCh(\''+c.id+'\')">🗑</button></div></div>';
   }).join('');
@@ -421,20 +430,32 @@ function chSub(n){
 }
 function renderChHist(){
   var dias = {}, meses = {};
-  function d0(k){ return dias[k] = dias[k] || {n:0,monto:0,com:0,ent:0}; }
+  function d0(k){ return dias[k] = dias[k] || {n:0,monto:0,com:0,ent:0,ret:0}; }
   chs.forEach(function(c){
     if(c.estado==='rechazado') return;
     var com = chCalc(c).com, d = d0(c.fecha_ingreso), m = c.fecha_ingreso.slice(0,7);
     d.n++; d.monto += Number(c.monto); d.com += com;
-    var mm = meses[m] = meses[m] || {n:0,monto:0,com:0}; mm.n++; mm.monto += Number(c.monto); mm.com += com;
+    var mm = meses[m] = meses[m] || {n:0,monto:0,com:0,ret:0}; mm.n++; mm.monto += Number(c.monto); mm.com += com;
+  });
+  chs.forEach(function(c){
+    if(!c.ganancia_retirada || !c.fecha_retiro_ganancia) return;
+    var com = chCalc(c).com, m = c.fecha_retiro_ganancia.slice(0,7);
+    d0(c.fecha_retiro_ganancia).ret += com;
+    var mm = meses[m] = meses[m] || {n:0,monto:0,com:0,ret:0}; mm.ret += com;
   });
   pgs.forEach(function(p){ d0(p.fecha).ent += Number(p.monto); });
   var ks = Object.keys(dias).sort().reverse().slice(0,60);
-  document.getElementById('chDia').innerHTML = ks.length ? '<table><tr><th>Día</th><th>Cheques</th><th>Monto tomado</th><th>Ganancia (comisión)</th><th>Entregado a clientes</th></tr>'+
-    ks.map(function(k){ var d = dias[k]; return '<tr><td>'+fmtF(k)+'</td><td>'+d.n+'</td><td>$'+num(d.monto,0)+'</td><td class="pos">$'+num(d.com,0)+'</td><td>$'+num(d.ent,0)+'</td></tr>'; }).join('')+'</table>' : '<div class="empty">Sin datos</div>';
+  document.getElementById('chDia').innerHTML = ks.length ? '<table><tr><th>Día</th><th>Cheques</th><th>Monto tomado</th><th>Ganancia (comisión)</th><th>Ganancia retirada ese día</th><th>Entregado a clientes</th></tr>'+
+    ks.map(function(k){ var d = dias[k]; return '<tr><td>'+fmtF(k)+'</td><td>'+d.n+'</td><td>$'+num(d.monto,0)+'</td><td class="pos">$'+num(d.com,0)+'</td><td>$'+num(d.ret,0)+'</td><td>$'+num(d.ent,0)+'</td></tr>'; }).join('')+'</table>' : '<div class="empty">Sin datos</div>';
   var ms = Object.keys(meses).sort().reverse();
-  document.getElementById('chMes').innerHTML = ms.length ? '<table><tr><th>Mes</th><th>Cheques</th><th>Monto tomado</th><th>Ganancia (comisión)</th></tr>'+
-    ms.map(function(k){ var m = meses[k]; return '<tr><td>'+k.split('-').reverse().join('/')+'</td><td>'+m.n+'</td><td>$'+num(m.monto,0)+'</td><td class="pos">$'+num(m.com,0)+'</td></tr>'; }).join('')+'</table>' : '<div class="empty">Sin datos</div>';
+  document.getElementById('chMes').innerHTML = ms.length ? '<table><tr><th>Mes</th><th>Cheques</th><th>Monto tomado</th><th>Ganancia (comisión)</th><th>Ganancia retirada</th></tr>'+
+    ms.map(function(k){ var m = meses[k]; return '<tr><td>'+k.split('-').reverse().join('/')+'</td><td>'+m.n+'</td><td>$'+num(m.monto,0)+'</td><td class="pos">$'+num(m.com,0)+'</td><td>$'+num(m.ret,0)+'</td></tr>'; }).join('')+'</table>' : '<div class="empty">Sin datos</div>';
+}
+async function retirarGan(id,si){
+  var c = chs.find(function(x){return x.id===id;});
+  if(si && !confirm('¿Registrar que retiraste la ganancia de $'+num(chCalc(c).com,0)+'?')) return;
+  var r = await sb('cdv_cheques?id=eq.'+id,{method:'PATCH',body:JSON.stringify({ganancia_retirada:si,fecha_retiro_ganancia:si?hoy():null})});
+  if(r){ toast(si?'Ganancia marcada como retirada':'Retiro deshecho'); cargarCh(); }
 }
 function prevCh(){
   var m = parseFloat(document.getElementById('ch_monto').value), p = parseFloat(document.getElementById('ch_pct').value);
@@ -456,6 +477,7 @@ function abrirCh(id){
   document.getElementById('ch_ingreso').value = c.fecha_ingreso || hoy();
   document.getElementById('ch_cobro').value = c.fecha_cobro || '';
   document.getElementById('ch_estado').value = c.estado || 'cartera';
+  document.getElementById('ch_ret').value = id ? (c.ganancia_retirada?'si':'no') : 'si';
   document.getElementById('ch_nota').value = c.nota || '';
   document.getElementById('ch_entrega').value = '';
   document.getElementById('ch_entregaBox').style.display = id ? 'none' : '';
@@ -470,6 +492,9 @@ async function guardarCh(){
   if(nro && chs.some(function(x){return x.nro_cheque && x.nro_cheque.toLowerCase()===nro.toLowerCase() && x.id!==chEdit;}) && !confirm('Ya hay un cheque con ese número. ¿Cargarlo igual?')) return;
   var d = {cliente:v('ch_cliente'), nro_cheque:nro||null, banco:v('ch_banco')||null, librador:v('ch_librador')||null,
     monto:monto, porcentaje:pct, fecha_ingreso:v('ch_ingreso')||hoy(), fecha_cobro:v('ch_cobro')||null, estado:v('ch_estado'), nota:v('ch_nota')||null};
+  var prevC = chEdit ? chs.find(function(x){return x.id===chEdit;}) : null;
+  d.ganancia_retirada = v('ch_ret')==='si';
+  d.fecha_retiro_ganancia = d.ganancia_retirada ? ((prevC && prevC.ganancia_retirada) ? prevC.fecha_retiro_ganancia : (prevC ? hoy() : d.fecha_ingreso)) : null;
   var entrega = parseFloat(v('ch_entrega'));
   var neto = monto - Math.round(monto*pct)/100;
   if(!chEdit && entrega>neto+0.5){ toast('Lo entregado no puede superar lo que le damos ($'+num(neto,0)+')'); return; }
