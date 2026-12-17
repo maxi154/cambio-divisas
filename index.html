@@ -77,6 +77,8 @@ th{color:var(--mut);font-weight:500;font-size:12px}
   <div id="v3" style="display:none"><div class="panel"><h2>Ganancia por día (últimos 60 días)</h2><div class="scroll" id="hist"></div></div></div>
 
   <div id="v4" style="display:none">
+    <div class="tabs" style="margin-bottom:10px"><button id="cs1" class="on" onclick="chSub(1)">Listado de cheques</button><button id="cs2" onclick="chSub(2)">Ganancias e historial de cheques</button></div>
+    <div id="chV1">
     <div class="panel"><div class="grid" id="chStats"></div></div>
     <div class="panel" style="display:flex;gap:8px;flex-wrap:wrap">
       <input id="chq" placeholder="Buscar cliente, N° de cheque, banco..." oninput="renderCh()" style="flex:2;min-width:180px">
@@ -84,6 +86,12 @@ th{color:var(--mut);font-weight:500;font-size:12px}
       <button onclick="abrirCh()">+ Cheque</button>
     </div>
     <div id="chList"></div>
+    </div>
+    <div id="chV2" style="display:none">
+      <div class="panel"><h2>Ganancia de cheques por mes</h2><div class="scroll" id="chMes"></div></div>
+      <div class="panel"><h2>Ganancia de cheques por día (últimos 60 días)</h2><div class="scroll" id="chDia"></div>
+        <p style="font-size:12px;color:var(--mut);margin:10px 0 0">La ganancia de cada cheque es la comisión (monto × %), y se cuenta el día en que ingresó. Los cheques rechazados no suman. Esto es independiente de la ganancia de compra y venta de divisas.</p></div>
+    </div>
   </div>
 </main>
 
@@ -359,16 +367,18 @@ function chCalc(c){
 function renderCh(){
   var m0 = hoy().slice(0,7);
   var cartera = chs.filter(function(c){return c.estado==='cartera';});
-  var deuda = 0, comMes = 0;
+  var deuda = 0, comMes = 0, comHoy = 0;
   chs.forEach(function(c){
     var k = chCalc(c);
-    if(c.estado!=='rechazado'){ deuda += Math.max(0,k.saldo); if(c.fecha_ingreso.slice(0,7)===m0) comMes += k.com; }
+    if(c.estado!=='rechazado'){ deuda += Math.max(0,k.saldo); if(c.fecha_ingreso.slice(0,7)===m0) comMes += k.com; if(c.fecha_ingreso===hoy()) comHoy += k.com; }
   });
   document.getElementById('chStats').innerHTML =
     '<div class="big"><b>'+cartera.length+'</b><span>Cheques en cartera</span></div>'+
     '<div class="big"><b style="font-size:22px">$'+num(cartera.reduce(function(t,c){return t+Number(c.monto);},0),0)+'</b><span>Valor de cheques en cartera</span></div>'+
     '<div class="big"><b class="'+(deuda>0?'neg':'')+'" style="font-size:22px">$'+num(deuda,0)+'</b><span>Falta pagar a clientes</span></div>'+
+    '<div class="big"><b class="pos" style="font-size:22px">$'+num(comHoy,0)+'</b><span>Comisión de hoy</span></div>'+
     '<div class="big"><b class="pos" style="font-size:22px">$'+num(comMes,0)+'</b><span>Comisión del mes</span></div>';
+  renderChHist();
   var q = document.getElementById('chq').value.toLowerCase().trim(), f = document.getElementById('chFiltro').value;
   var rows = chs.filter(function(c){
     var k = chCalc(c);
@@ -403,6 +413,28 @@ function renderCh(){
       '<button class="sec sm" onclick="abrirCh(\''+c.id+'\')">Editar</button>'+
       '<button class="sec sm" onclick="borrarCh(\''+c.id+'\')">🗑</button></div></div>';
   }).join('');
+}
+function chSub(n){
+  document.getElementById('chV1').style.display = n===1?'':'none';
+  document.getElementById('chV2').style.display = n===2?'':'none';
+  document.getElementById('cs1').className = n===1?'on':''; document.getElementById('cs2').className = n===2?'on':'';
+}
+function renderChHist(){
+  var dias = {}, meses = {};
+  function d0(k){ return dias[k] = dias[k] || {n:0,monto:0,com:0,ent:0}; }
+  chs.forEach(function(c){
+    if(c.estado==='rechazado') return;
+    var com = chCalc(c).com, d = d0(c.fecha_ingreso), m = c.fecha_ingreso.slice(0,7);
+    d.n++; d.monto += Number(c.monto); d.com += com;
+    var mm = meses[m] = meses[m] || {n:0,monto:0,com:0}; mm.n++; mm.monto += Number(c.monto); mm.com += com;
+  });
+  pgs.forEach(function(p){ d0(p.fecha).ent += Number(p.monto); });
+  var ks = Object.keys(dias).sort().reverse().slice(0,60);
+  document.getElementById('chDia').innerHTML = ks.length ? '<table><tr><th>Día</th><th>Cheques</th><th>Monto tomado</th><th>Ganancia (comisión)</th><th>Entregado a clientes</th></tr>'+
+    ks.map(function(k){ var d = dias[k]; return '<tr><td>'+fmtF(k)+'</td><td>'+d.n+'</td><td>$'+num(d.monto,0)+'</td><td class="pos">$'+num(d.com,0)+'</td><td>$'+num(d.ent,0)+'</td></tr>'; }).join('')+'</table>' : '<div class="empty">Sin datos</div>';
+  var ms = Object.keys(meses).sort().reverse();
+  document.getElementById('chMes').innerHTML = ms.length ? '<table><tr><th>Mes</th><th>Cheques</th><th>Monto tomado</th><th>Ganancia (comisión)</th></tr>'+
+    ms.map(function(k){ var m = meses[k]; return '<tr><td>'+k.split('-').reverse().join('/')+'</td><td>'+m.n+'</td><td>$'+num(m.monto,0)+'</td><td class="pos">$'+num(m.com,0)+'</td></tr>'; }).join('')+'</table>' : '<div class="empty">Sin datos</div>';
 }
 function prevCh(){
   var m = parseFloat(document.getElementById('ch_monto').value), p = parseFloat(document.getElementById('ch_pct').value);
