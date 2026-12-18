@@ -86,6 +86,7 @@ th{color:var(--mut);font-weight:500;font-size:12px}
       <input id="chq" placeholder="Buscar cliente, N° de cheque, banco..." oninput="renderCh()" style="flex:2;min-width:180px">
       <select id="chFiltro" onchange="renderCh()" style="flex:1;min-width:150px"><option value="deuda">Con saldo a pagar</option><option value="pagados">Pagados completos</option><option value="sinretirar">Ganancia sin retirar</option><option value="">Todos</option></select>
       <button onclick="abrirCh()">+ Cheque</button>
+      <button class="compra" onclick="retirarTodosCh()">💰 Retirar ganancia de cheques</button>
     </div>
     <div id="chList"></div>
     </div>
@@ -500,6 +501,14 @@ function renderChHist(){
   var ms = Object.keys(meses).sort().reverse();
   document.getElementById('chMes').innerHTML = ms.length ? '<table><tr><th>Mes</th><th>Cheques</th><th>Monto tomado</th><th>Ganancia (comisión)</th><th>Ganancia retirada</th></tr>'+
     ms.map(function(k){ var m = meses[k]; return '<tr><td>'+k.split('-').reverse().join('/')+'</td><td>'+m.n+'</td><td>$'+num(m.monto,0)+'</td><td class="pos">$'+num(m.com,0)+'</td><td>$'+num(m.ret,0)+'</td></tr>'; }).join('')+'</table>' : '<div class="empty">Sin datos</div>';
+}
+async function retirarTodosCh(){
+  var pend = chs.filter(function(c){return !c.ganancia_retirada && c.estado!=='rechazado';});
+  var tot = pend.reduce(function(t,c){return t+chCalc(c).com;},0);
+  if(!pend.length || tot<=0){ toast('No hay ganancia de cheques sin retirar'); return; }
+  if(!confirm('RETIRO DE GANANCIA DE CHEQUES\n'+pend.length+' cheque(s) · $'+num(tot,0)+'\n\nSe marcan como retiradas y el contador "Ganancia sin retirar" vuelve a 0.')) return;
+  var r = await sb('cdv_cheques?ganancia_retirada=eq.false&estado=neq.rechazado',{method:'PATCH',body:JSON.stringify({ganancia_retirada:true,fecha_retiro_ganancia:hoy()})});
+  if(r){ toast('Ganancia de cheques retirada'); cargarCh(); }
 }
 async function retirarGan(id,si){
   var c = chs.find(function(x){return x.id===id;});
