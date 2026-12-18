@@ -66,6 +66,7 @@ th{color:var(--mut);font-weight:500;font-size:12px}
   </div>
 
   <div id="v1">
+    <div class="panel" id="retPanel"></div>
     <div class="panel"><div class="grid" id="resTop"></div></div>
     <div id="pares"></div>
     <div class="panel" style="font-size:13px;color:var(--mut)">
@@ -74,7 +75,8 @@ th{color:var(--mut);font-weight:500;font-size:12px}
   </div>
 
   <div id="v2" style="display:none"><div class="panel"><h2>Operaciones del día</h2><div class="scroll" id="ops"></div></div></div>
-  <div id="v3" style="display:none"><div class="panel"><h2>Ganancia por día (últimos 60 días)</h2><div class="scroll" id="hist"></div></div></div>
+  <div id="v3" style="display:none"><div class="panel"><h2>Ganancia por día (últimos 60 días)</h2><div class="scroll" id="hist"></div></div>
+    <div class="panel"><h2>Retiros de ganancia</h2><div class="scroll" id="retHist"></div></div></div>
 
   <div id="v4" style="display:none">
     <div class="tabs" style="margin-bottom:10px"><button id="cs1" class="on" onclick="chSub(1)">Listado de cheques</button><button id="cs2" onclick="chSub(2)">Ganancias e historial de cheques</button></div>
@@ -233,6 +235,8 @@ async function cargarDia(){
     if(r.length<1000) break; from += 1000;
   }
   todas = all;
+  var rr = await sb('cdv_retiros?select=*&order=creado.desc&limit=1000');
+  retiros = rr || [];
   ops = todas.filter(function(o){return o.fecha===f;});
   render(); renderHist();
 }
@@ -240,6 +244,7 @@ function cambiarFecha(){ cargarDia(); }
 
 // ---- render ----
 function render(){
+  renderRet();
   var f = document.getElementById('fecha').value;
   var carryIn = procesar(todas, f).carry;
   var pares = calcular(ops, carryIn);
@@ -285,6 +290,7 @@ function render(){
 }
 
 function renderHist(){
+  renderRetHist();
   var pr = procesar(todas, null);
   var keys = pr.dias.slice().reverse().slice(0,60);
   if(!keys.length){ document.getElementById('hist').innerHTML='<div class="empty">Sin datos</div>'; return; }
@@ -339,6 +345,50 @@ async function borrar(id){
   if(!confirm('¿Eliminar esta operación?')) return;
   var r = await sb('cdv_operaciones?id=eq.'+id,{method:'DELETE'});
   if(r){ cargarDia(); }
+}
+
+// ---- RETIRO DE GANANCIA (corte) ----
+var retiros = [];
+function gananciaTotal(lista){
+  var pr = procesar(lista, null), a = 0, u = 0;
+  pr.dias.forEach(function(d){ a += gananciaARS(pr.res[d].pares); u += gananciaUSD(pr.res[d].pares); });
+  return {ars:a, usd:u};
+}
+function pendienteRet(){
+  var last = retiros[0], base = {ars:0,usd:0};
+  if(last){ var t = new Date(last.creado).getTime(); base = gananciaTotal(todas.filter(function(o){ return new Date(o.creado).getTime() <= t; })); }
+  var now = gananciaTotal(todas);
+  return {ars: now.ars-base.ars, usd: now.usd-base.usd, desde: last ? last.creado : null};
+}
+function renderRet(){
+  var p = pendienteRet();
+  var desde = p.desde ? 'desde el último retiro ('+new Date(p.desde).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+')' : 'desde el inicio (todavía no hiciste ningún retiro)';
+  var usd = Math.abs(p.usd)>0.004 ? ' · <b class="'+(p.usd>=0?'pos':'neg')+'">US$ '+num(p.usd)+'</b>' : '';
+  document.getElementById('retPanel').innerHTML =
+    '<div style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">'+
+    '<div><div style="color:var(--mut);font-size:13px">Ganancia acumulada para retirar</div>'+
+    '<div style="font-size:28px;font-weight:700" class="'+(p.ars>=0?'pos':'neg')+'">'+(p.ars<0?'-':'')+'$'+num(Math.abs(p.ars),0)+usd+'</div>'+
+    '<div style="color:var(--mut);font-size:12px">'+desde+'</div></div>'+
+    '<button class="compra" onclick="retirarGananciaDiv()">💰 Retiro de ganancia</button></div>';
+}
+async function retirarGananciaDiv(){
+  var p = pendienteRet(), ars = Math.round(p.ars), usd = Math.round(p.usd*100)/100;
+  if(ars<=0 && usd<=0){ toast('No hay ganancia acumulada para retirar'); return; }
+  var nota = prompt('RETIRO DE GANANCIA\n$'+num(Math.max(ars,0),0)+(usd>0?' + US$ '+num(usd):'')+'\n\nAl confirmar, el contador vuelve a 0 y las operaciones anteriores no se vuelven a contar.\nNota (opcional):','');
+  if(nota===null) return;
+  var r = await sb('cdv_retiros',{method:'POST',body:JSON.stringify({monto_ars:Math.max(ars,0),monto_usd:Math.max(usd,0),nota:nota.trim()||null})});
+  if(r){ toast('Retiro registrado. Contador en 0'); cargarDia(); }
+}
+async function borrarRetiro(id){
+  if(!confirm('¿Eliminar este retiro? La ganancia vuelve a contarse como pendiente.')) return;
+  var r = await sb('cdv_retiros?id=eq.'+id,{method:'DELETE'});
+  if(r) cargarDia();
+}
+function renderRetHist(){
+  document.getElementById('retHist').innerHTML = retiros.length ? '<table><tr><th>Fecha</th><th>Pesos</th><th>USDT/USD</th><th style="text-align:left">Nota</th><th></th></tr>'+
+    retiros.map(function(r){ return '<tr><td>'+new Date(r.creado).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})+'</td><td class="pos">$'+num(r.monto_ars,0)+'</td><td>'+(r.monto_usd>0?'US$ '+num(r.monto_usd):'—')+'</td><td style="text-align:left;color:var(--mut)">'+esc(r.nota||'')+'</td><td><button class="sec sm" onclick="borrarRetiro(\''+r.id+'\')">✕</button></td></tr>'; }).join('')+
+    '<tr><td><b>Total retirado</b></td><td class="pos"><b>$'+num(retiros.reduce(function(t,r){return t+Number(r.monto_ars);},0),0)+'</b></td><td>'+(function(){var u=retiros.reduce(function(t,r){return t+Number(r.monto_usd);},0);return u>0?'<b>US$ '+num(u)+'</b>':'—';})()+'</td><td></td><td></td></tr></table>'
+    : '<div class="empty">Todavía no hay retiros</div>';
 }
 
 // ---- CHEQUES ----
